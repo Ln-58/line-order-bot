@@ -24,7 +24,6 @@ DB_PATH = "orders.db"
 def init_db():
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    # 建立新表（含 unit 與 order_date）
     c.execute('''CREATE TABLE IF NOT EXISTS orders (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         group_id TEXT,
@@ -34,18 +33,15 @@ def init_db():
         quantity INTEGER,
         unit TEXT DEFAULT '',
         order_date TEXT,
+        store_name TEXT DEFAULT '',
         created_at TEXT,
         status TEXT DEFAULT 'open'
     )''')
-    # 嘗試加入 unit 欄位（如果舊表沒有）
-    try:
-        c.execute("ALTER TABLE orders ADD COLUMN unit TEXT DEFAULT ''")
-    except:
-        pass
-    try:
-        c.execute("ALTER TABLE orders ADD COLUMN order_date TEXT")
-    except:
-        pass
+    for col, typ in [("unit", "TEXT DEFAULT ''"), ("order_date", "TEXT"), ("store_name", "TEXT DEFAULT ''")]:
+        try:
+            c.execute(f"ALTER TABLE orders ADD COLUMN {col} {typ}")
+        except:
+            pass
     conn.commit()
     conn.close()
 
@@ -55,7 +51,6 @@ def is_admin(user_id):
     return user_id in [uid.strip() for uid in LINE_ADMIN_USER_IDS if uid.strip()]
 
 def extract_date(text):
-    """從文字中找出日期，例如 12/22、2026/12/22"""
     patterns = [
         r'(\d{1,2}[/.-]\d{1,2})',
         r'(\d{4}[/.-]\d{1,2}[/.-]\d{1,2})',
@@ -67,35 +62,48 @@ def extract_date(text):
             return m.group(1)
     return None
 
+def is_date_line(line):
+    return extract_date(line) is not None
+
 def parse_orders(text):
-    """
-    解析多行訂單，回傳 (product, quantity, unit, order_date)
-    """
     results = []
-    lines = text.strip().split('\n')
+    lines = [ln.strip() for ln in text.strip().split('\n') if ln.strip()]
     chinese_nums = {"兩": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
-    units_list = ['斤', '條', '盒', '個', '塊', '件', '片', '包', '支', '箱', '跟', '根', '兩', '袋', '罐', '瓶', '份', '捆', '把', '串', '顆', '杯', '碗', '盤', '隻', '尾']
+    units_list = ['斤', '條', '盒', '個', '塊', '件', '片', '包', '支', '箱', '跟', '根', '兩', '袋', '把', '公斤', '板', '版', '罐', '瓶', '份', '捆', '串', '顆', '杯', '碗', '盤', '隻', '尾']
     units_pattern = '|'.join(units_list)
     
-    # 先找日期
-    order_date = extract_date(text)
+    order_date = None
+    store_name = ""
+    date_line_index = -1
+    
+    for i, line in enumerate(lines):
+        if is_date_line(line):
+            order_date = extract_date(line)
+            date_line_index = i
+            # 下一行當作店家名稱（只要不是明顯的訂單行）
+            if i + 1 < len(lines):
+                next_line = lines[i + 1]
+                # 如果下一行沒有數字+單位，就當作店家
+                if not re.search(rf'\d+\s*({units_pattern})', next_line) and not re.search(r'[xX×]\s*\d+', next_line):
+                    store_name = next_line
+            break
     
     patterns = [
-        # 產品 x數字單位 或 產品 ×數字單位
         rf'(.+?)\s*[xX×]\s*(\d+)\s*({units_pattern})?',
-        # 產品 中文數字 單位
         rf'(.+?)\s*(兩|二|三|四|五|六|七|八|九|十)\s*({units_pattern})?',
-        # 產品 數字單位
         rf'(.+?)\s*(\d+)\s*({units_pattern})',
-        # 產品 數字（無單位）
         r'(.+?)\s+(\d+)\s*$',
     ]
     
-    for line in lines:
-        line = line.strip()
-        if not line or extract_date(line):  # 跳過日期行
+    start_idx = 0
+    if date_line_index >= 0:
+        start_idx = date_line_index + 1
+        if store_name:
+            start_idx = date_line_index + 2
+    
+    for line in lines[start_idx:]:
+        if is_date_line(line):
             continue
-        
         for pattern in patterns:
             match = re.search(pattern, line)
             if match:
@@ -113,7 +121,7 @@ def parse_orders(text):
                 
                 product = re.sub(r'^[\s\-\*\#]+|[\s\-\*\#]+$', '', product)
                 if product and quantity > 0 and quantity < 10000:
-                    results.append((product, quantity, unit, order_date))
+                    results.append((product, quantity, unit, order_date, store_name))
                     break
     return results
 
@@ -147,18 +155,13 @@ def handle_message(event):
     if text in ["幫助", "help", "說明", "？", "?"]:
         help_text = (
             "【訂單機器人使用說明】\n"
-            "• 直接輸入訂單（支援多行與單位）：\n"
-            "  12/22\n"
+            "• 格式範例：\n"
+            "  12/22 下單\n"
+            "  萬隆\n"
             "  高麗菜 30斤\n"
-            "  米血糕 10條\n"
-            "• 最後傳「下單」確認\n"
-            "• 彙整：查看目前訂單總數（含單位）\n"
-            "• 我的訂單：查看自己的訂單\n"
-            "• 我的ID：取得你的 user_id\n"
-            "管理員指令：\n"
-            "• 關閉訂單\n"
-            "• 重置訂單\n"
-            "• 匯出"
+            "• 日期下一行會被當作店家名稱\n"
+            "• 彙整 / 我的訂單\n"
+            "管理員：關閉訂單 / 重置訂單 / 匯出"
         )
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=help_text))
         return
@@ -166,19 +169,20 @@ def handle_message(event):
     if text == "彙整":
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
-        c.execute("""SELECT product, unit, SUM(quantity), order_date 
+        c.execute("""SELECT product, unit, SUM(quantity), order_date, store_name 
                      FROM orders WHERE group_id=? AND status='open' 
-                     GROUP BY product, unit, order_date""", (group_id,))
+                     GROUP BY product, unit, order_date, store_name""", (group_id,))
         rows = c.fetchall()
         conn.close()
         if not rows:
             reply = "目前沒有訂單。"
         else:
             reply = "【目前訂單彙整】\n"
-            for p, u, q, d in rows:
+            for p, u, q, d, s in rows:
                 unit_str = u if u else ""
                 date_str = f"（{d}）" if d else ""
-                reply += f"{p} {q}{unit_str}{date_str}\n"
+                store_str = f" [{s}]" if s else ""
+                reply += f"{p} {q}{unit_str}{date_str}{store_str}\n"
             reply = reply.strip()
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
         return
@@ -186,17 +190,18 @@ def handle_message(event):
     if text == "我的訂單":
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
-        c.execute("SELECT product, quantity, unit, order_date FROM orders WHERE group_id=? AND user_id=? AND status='open'", (group_id, user_id))
+        c.execute("SELECT product, quantity, unit, order_date, store_name FROM orders WHERE group_id=? AND user_id=? AND status='open'", (group_id, user_id))
         rows = c.fetchall()
         conn.close()
         if not rows:
             reply = "你目前沒有訂單。"
         else:
             reply = "【你的訂單】\n"
-            for p, q, u, d in rows:
+            for p, q, u, d, s in rows:
                 unit_str = u if u else ""
                 date_str = f"（{d}）" if d else ""
-                reply += f"{p} {q}{unit_str}{date_str}\n"
+                store_str = f" [{s}]" if s else ""
+                reply += f"{p} {q}{unit_str}{date_str}{store_str}\n"
             reply = reply.strip()
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
         return
@@ -229,31 +234,30 @@ def handle_message(event):
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=f"請點此下載 Excel：\n{export_url}"))
         return
 
-    # 處理「下單」關鍵字
     if text.strip() == "下單":
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text="訂單已成功送出！"))
         return
 
-    # 解析並儲存訂單
     orders = parse_orders(text)
     if orders:
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
-        for product, quantity, unit, order_date in orders:
+        for product, quantity, unit, order_date, store_name in orders:
             c.execute("""INSERT INTO orders 
-                         (group_id, user_id, user_name, product, quantity, unit, order_date, created_at) 
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                      (group_id, user_id, user_name, product, quantity, unit, order_date, datetime.now().isoformat()))
+                         (group_id, user_id, user_name, product, quantity, unit, order_date, store_name, created_at) 
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                      (group_id, user_id, user_name, product, quantity, unit, order_date, store_name, datetime.now().isoformat()))
         conn.commit()
         conn.close()
         
         reply_lines = ["已收到以下訂單："]
-        if orders and orders[0][3]:
+        if orders[0][3]:  # order_date
             reply_lines.append(f"日期：{orders[0][3]}")
-        for product, quantity, unit, order_date in orders:
+        if orders[0][4]:  # store_name
+            reply_lines.append(f"店家：{orders[0][4]}")
+        for product, quantity, unit, order_date, store_name in orders:
             unit_str = unit if unit else ""
-            date_str = ""
-            reply_lines.append(f"• {product} {quantity}{unit_str}{date_str}")
+            reply_lines.append(f"• {product} {quantity}{unit_str}")
         reply = "\n".join(reply_lines)
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
     else:
@@ -263,24 +267,24 @@ def handle_message(event):
 def export_excel(group_id):
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    c.execute("SELECT user_name, product, quantity, unit, order_date, created_at FROM orders WHERE group_id=? ORDER BY created_at", (group_id,))
+    c.execute("SELECT user_name, product, quantity, unit, order_date, store_name, created_at FROM orders WHERE group_id=? ORDER BY created_at", (group_id,))
     rows = c.fetchall()
     conn.close()
 
     wb = Workbook()
     ws1 = wb.active
     ws1.title = "明細"
-    ws1.append(["姓名", "產品", "數量", "單位", "訂單日期", "建立時間"])
+    ws1.append(["姓名", "產品", "數量", "單位", "訂單日期", "店家", "建立時間"])
     for row in rows:
         ws1.append(row)
 
     ws2 = wb.create_sheet("彙整")
     conn2 = sqlite3.connect(DB_PATH)
     c2 = conn2.cursor()
-    c2.execute("SELECT product, unit, SUM(quantity), order_date FROM orders WHERE group_id=? GROUP BY product, unit, order_date", (group_id,))
+    c2.execute("SELECT product, unit, SUM(quantity), order_date, store_name FROM orders WHERE group_id=? GROUP BY product, unit, order_date, store_name", (group_id,))
     summary = c2.fetchall()
     conn2.close()
-    ws2.append(["產品", "單位", "總數量", "訂單日期"])
+    ws2.append(["產品", "單位", "總數量", "訂單日期", "店家"])
     for s in summary:
         ws2.append(s)
 
