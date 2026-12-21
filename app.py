@@ -5,7 +5,11 @@ from datetime import datetime
 from flask import Flask, request, abort, send_file
 from linebot import LineBotApi, WebhookHandler
 from linebot.exceptions import InvalidSignatureError
-from linebot.models import MessageEvent, TextMessage, TextSendMessage
+from linebot.models import (
+    MessageEvent, TextMessage, TextSendMessage,
+    PostbackEvent, FlexSendMessage, BubbleContainer, BoxComponent,
+    TextComponent, ButtonComponent, PostbackAction, MessageAction
+)
 from openpyxl import Workbook
 from io import BytesIO
 
@@ -80,10 +84,8 @@ def parse_orders(text):
         if is_date_line(line):
             order_date = extract_date(line)
             date_line_index = i
-            # 下一行當作店家名稱（只要不是明顯的訂單行）
             if i + 1 < len(lines):
                 next_line = lines[i + 1]
-                # 如果下一行沒有數字+單位，就當作店家
                 if not re.search(rf'\d+\s*({units_pattern})', next_line) and not re.search(r'[xX×]\s*\d+', next_line):
                     store_name = next_line
             break
@@ -125,6 +127,55 @@ def parse_orders(text):
                     break
     return results
 
+def get_summary_reply(group_id):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("""SELECT product, unit, SUM(quantity), order_date, store_name 
+                 FROM orders WHERE group_id=? AND status='open' 
+                 GROUP BY product, unit, order_date, store_name""", (group_id,))
+    rows = c.fetchall()
+    conn.close()
+    if not rows:
+        return "目前沒有訂單。"
+    reply = "【目前訂單彙整】\n"
+    for p, u, q, d, s in rows:
+        unit_str = u if u else ""
+        date_str = f"（{d}）" if d else ""
+        store_str = f" [{s}]" if s else ""
+        reply += f"{p} {q}{unit_str}{date_str}{store_str}\n"
+    return reply.strip()
+
+def create_order_flex():
+    return FlexSendMessage(
+        alt_text="訂單操作按鈕",
+        contents=BubbleContainer(
+            body=BoxComponent(
+                layout="vertical",
+                contents=[
+                    TextComponent(text="訂單已收到", weight="bold", size="xl"),
+                    TextComponent(text="請選擇操作", margin="md", size="sm", color="#666666"),
+                    ButtonComponent(
+                        action=PostbackAction(label="確認訂單", data="action=confirm"),
+                        style="primary",
+                        margin="lg",
+                        height="sm"
+                    ),
+                    ButtonComponent(
+                        action=PostbackAction(label="查看彙整", data="action=summary"),
+                        style="secondary",
+                        margin="md",
+                        height="sm"
+                    ),
+                    ButtonComponent(
+                        action=MessageAction(label="幫助", text="幫助"),
+                        margin="md",
+                        height="sm"
+                    )
+                ]
+            )
+        )
+    )
+
 @app.route("/callback", methods=["POST"])
 def callback():
     signature = request.headers["X-Line-Signature"]
@@ -160,30 +211,14 @@ def handle_message(event):
             "  萬隆\n"
             "  高麗菜 30斤\n"
             "• 日期下一行會被當作店家名稱\n"
-            "• 彙整 / 我的訂單\n"
+            "• 可用按鈕操作或輸入指令\n"
             "管理員：關閉訂單 / 重置訂單 / 匯出"
         )
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=help_text))
         return
 
     if text == "彙整":
-        conn = sqlite3.connect(DB_PATH)
-        c = conn.cursor()
-        c.execute("""SELECT product, unit, SUM(quantity), order_date, store_name 
-                     FROM orders WHERE group_id=? AND status='open' 
-                     GROUP BY product, unit, order_date, store_name""", (group_id,))
-        rows = c.fetchall()
-        conn.close()
-        if not rows:
-            reply = "目前沒有訂單。"
-        else:
-            reply = "【目前訂單彙整】\n"
-            for p, u, q, d, s in rows:
-                unit_str = u if u else ""
-                date_str = f"（{d}）" if d else ""
-                store_str = f" [{s}]" if s else ""
-                reply += f"{p} {q}{unit_str}{date_str}{store_str}\n"
-            reply = reply.strip()
+        reply = get_summary_reply(group_id)
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
         return
 
@@ -251,17 +286,34 @@ def handle_message(event):
         conn.close()
         
         reply_lines = ["已收到以下訂單："]
-        if orders[0][3]:  # order_date
+        if orders[0][3]:
             reply_lines.append(f"日期：{orders[0][3]}")
-        if orders[0][4]:  # store_name
+        if orders[0][4]:
             reply_lines.append(f"店家：{orders[0][4]}")
         for product, quantity, unit, order_date, store_name in orders:
             unit_str = unit if unit else ""
             reply_lines.append(f"• {product} {quantity}{unit_str}")
         reply = "\n".join(reply_lines)
-        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
+        
+        # 同時回覆文字 + Flex 按鈕
+        line_bot_api.reply_message(
+            event.reply_token,
+            [TextSendMessage(text=reply), create_order_flex()]
+        )
     else:
-        line_bot_api.reply_message(event.reply_token, TextSendMessage(text="無法辨識訂單格式，請參考「幫助」。"))
+        # 非訂單訊息不回覆（保持沉默）
+        return
+
+@handler.add(PostbackEvent)
+def handle_postback(event):
+    data = event.postback.data
+    group_id = getattr(event.source, "group_id", None) or "private"
+    
+    if data == "action=summary":
+        reply = get_summary_reply(group_id)
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
+    elif data == "action=confirm":
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text="訂單已確認！"))
 
 @app.route("/export/<group_id>")
 def export_excel(group_id):
