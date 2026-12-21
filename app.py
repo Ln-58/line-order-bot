@@ -248,9 +248,11 @@ def handle_message(event):
         conn.close()
         
         reply_lines = ["已收到以下訂單："]
+        if orders and orders[0][3]:
+            reply_lines.append(f"日期：{orders[0][3]}")
         for product, quantity, unit, order_date in orders:
             unit_str = unit if unit else ""
-            date_str = f"（{order_date}）" if order_date else ""
+            date_str = ""
             reply_lines.append(f"• {product} {quantity}{unit_str}{date_str}")
         reply = "\n".join(reply_lines)
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
