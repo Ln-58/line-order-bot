@@ -42,23 +42,51 @@ init_db()
 def is_admin(user_id):
     return user_id in [uid.strip() for uid in LINE_ADMIN_USER_IDS if uid.strip()]
 
-def parse_order(text):
-    patterns = [
-        r"(.+?)\s*[xX×]\s*(\d+)",
-        r"(.+?)\s*(\d+)\s*[份個]",
-        r"(.+?)\s*(兩|二|三|四|五|六|七|八|九|十)\s*[份個]?",
+def is_date_line(line):
+    date_patterns = [
+        r'^\d{1,2}[/.-]\d{1,2}$',
+        r'^\d{4}[/.-]\d{1,2}[/.-]\d{1,2}$',
+        r'^\d{1,2}月\d{1,2}日$',
     ]
+    line = line.strip()
+    for p in date_patterns:
+        if re.match(p, line):
+            return True
+    return False
+
+def parse_orders(text):
+    results = []
+    lines = text.strip().split('\n')
     chinese_nums = {"兩": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
-    
-    for pattern in patterns:
-        match = re.search(pattern, text)
-        if match:
-            product = match.group(1).strip()
-            qty_str = match.group(2)
-            quantity = chinese_nums.get(qty_str, int(qty_str) if qty_str.isdigit() else 1)
-            if product and quantity > 0:
-                return product, quantity
-    return None, None
+    units = r'斤|條|盒|袋|包|罐|瓶|個|份|箱|捆|把|串|片|塊|顆|支|杯|碗|盤|隻|尾'
+    patterns = [
+        rf'(.+?)\s*[xX×]\s*(\d+)\s*(?:{units})?',
+        rf'(.+?)\s*(兩|二|三|四|五|六|七|八|九|十)\s*(?:{units})?',
+        rf'(.+?)\s*(\d+)\s*(?:{units})',
+        r'(.+?)\s+(\d+)\s*$',
+    ]
+    for line in lines:
+        line = line.strip()
+        if not line or is_date_line(line):
+            continue
+        for pattern in patterns:
+            match = re.search(pattern, line)
+            if match:
+                product = match.group(1).strip()
+                qty_str = match.group(2)
+                if qty_str in chinese_nums:
+                    quantity = chinese_nums[qty_str]
+                else:
+                    try:
+                        quantity = int(qty_str)
+                    except:
+                        continue
+                if product and len(product) >= 1 and quantity > 0 and quantity < 10000:
+                    product = re.sub(r'^[\s\-\*\#]+|[\s\-\*\#]+$', '', product)
+                    if product:
+                        results.append((product, quantity))
+                        break
+    return results
 
 @app.route("/callback", methods=["POST"])
 def callback():
@@ -75,25 +103,25 @@ def handle_message(event):
     text = event.message.text.strip()
     user_id = event.source.user_id
     group_id = getattr(event.source, "group_id", None) or "private"
-    
     try:
         profile = line_bot_api.get_profile(user_id)
         user_name = profile.display_name
     except:
         user_name = "未知用戶"
 
-    if text in ["我的ID", "我的id", "my id"]:
+    if text in ["我的ID", "我的id", "my id", "我的 ID"]:
         reply = f"你的 user_id 是：\n{user_id}\n\n請把這串文字貼給管理員設定權限。"
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
         return
 
-    if text in ["幫助", "help", "說明"]:
+    if text in ["幫助", "help", "說明", "？", "?"]:
         help_text = (
             "【訂單機器人使用說明】\n"
-            "• 直接輸入訂單，例如：\n"
+            "• 直接輸入訂單（支援多行）：\n"
             "  雞排 x2\n"
             "  紅茶 兩份\n"
-            "  珍珠奶茶 3個\n"
+            "  高麗菜 30斤\n"
+            "  米血糕 10條\n"
             "• 彙整：查看目前訂單總數\n"
             "• 我的訂單：查看自己的訂單\n"
             "• 我的ID：取得你的 user_id\n"
@@ -114,7 +142,7 @@ def handle_message(event):
         if not rows:
             reply = "目前沒有訂單。"
         else:
-            reply = "【目前訂單彙整】\n" + "\n".join([f"{p}：{q} 份" for p, q in rows])
+            reply = "【目前訂單彙整】\n" + "\n".join([f"{p}：{q}" for p, q in rows])
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
         return
 
@@ -131,7 +159,8 @@ def handle_message(event):
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
         return
 
-    if text in ["關閉訂單", "重置訂單", "匯出"] and not is_admin(user_id):
+    admin_commands = ["關閉訂單", "重置訂單", "匯出"]
+    if text in admin_commands and not is_admin(user_id):
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text="只有管理員可以執行此指令。"))
         return
 
@@ -158,15 +187,20 @@ def handle_message(event):
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=f"請點此下載 Excel：\n{export_url}"))
         return
 
-    product, quantity = parse_order(text)
-    if product and quantity:
+    orders = parse_orders(text)
+    if orders:
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
-        c.execute("INSERT INTO orders (group_id, user_id, user_name, product, quantity, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                  (group_id, user_id, user_name, product, quantity, datetime.now().isoformat()))
+        for product, quantity in orders:
+            c.execute("INSERT INTO orders (group_id, user_id, user_name, product, quantity, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                      (group_id, user_id, user_name, product, quantity, datetime.now().isoformat()))
         conn.commit()
         conn.close()
-        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=f"已收到：{product} x{quantity}"))
+        reply_lines = ["已收到以下訂單："]
+        for product, quantity in orders:
+            reply_lines.append(f"• {product} x{quantity}")
+        reply = "\n".join(reply_lines)
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
     else:
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text="無法辨識訂單格式，請參考「幫助」。"))
 
