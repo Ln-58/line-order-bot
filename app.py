@@ -120,6 +120,7 @@ def parse_orders(text):
             break
     
     patterns = [
+        rf'(.+?)\s*(半件|半斤)',
         rf'(.+?)\s*[xX×]\s*(\d+)\s*({units_pattern})?',
         rf'(.+?)\s*(一|兩|二|三|四|五|六|七|八|九|十)\s*({units_pattern})?',
         rf'(.+?)\s*(\d+)\s*({units_pattern})',
@@ -139,12 +140,16 @@ def parse_orders(text):
                 product = match.group(1).strip()
                 qty_str = match.group(2)
                 unit = match.group(3) if len(match.groups()) >= 3 and match.group(3) else ''
-                quantity = chinese_nums.get(qty_str, None)
-                if quantity is None:
-                    try:
-                        quantity = int(qty_str)
-                    except:
-                        continue
+                if qty_str in ("半件", "半斤"):
+                    quantity = 0.5
+                    unit = qty_str
+                else:
+                    quantity = chinese_nums.get(qty_str, None)
+                    if quantity is None:
+                        try:
+                            quantity = int(qty_str)
+                        except:
+                            continue
                 product = re.sub(r'^[\s\-\*\#（）\(\)]+|[\s\-\*\#（）\(\)]+$', '', product)
                 if product and 0 < quantity < 10000:
                     results.append((product, quantity, unit, order_date, store_name, order_time))
