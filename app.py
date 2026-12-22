@@ -156,12 +156,18 @@ def parse_orders(text):
                     break
     return results
 
-def forward_to_summary(reply_text):
+def forward_to_admins(reply_text):
+    admin_ids = [uid.strip() for uid in LINE_ADMIN_USER_IDS if uid.strip()]
+    for uid in admin_ids:
+        try:
+            line_bot_api.push_message(uid, TextSendMessage(text=reply_text))
+        except Exception as e:
+            print(f"Push to {uid} failed: {e}")
     if SUMMARY_GROUP_ID:
         try:
             line_bot_api.push_message(SUMMARY_GROUP_ID, TextSendMessage(text=reply_text))
         except Exception as e:
-            print(f"Forward failed: {e}")
+            print(f"Forward to group failed: {e}")
 
 @app.route("/callback", methods=["POST"])
 def callback():
@@ -261,7 +267,7 @@ def handle_message(event):
         reply = "\n".join(reply_lines)
         
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
-        forward_to_summary(f"【新訂單】\n群組：{group_id}\n{reply}")
+        forward_to_admins(f"【新訂單】\n群組：{group_id}\n{reply}")
     else:
         return
 
