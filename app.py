@@ -1,5 +1,6 @@
 import os
 import re
+import json
 import sqlite3
 from datetime import datetime
 from flask import Flask, request, abort, send_file
@@ -8,6 +9,8 @@ from linebot.exceptions import InvalidSignatureError
 from linebot.models import MessageEvent, TextMessage, TextSendMessage
 from openpyxl import Workbook
 from io import BytesIO
+import gspread
+from google.oauth2.service_account import Credentials
 
 app = Flask(__name__)
 
@@ -15,12 +18,36 @@ LINE_CHANNEL_ACCESS_TOKEN = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN")
 LINE_CHANNEL_SECRET = os.environ.get("LINE_CHANNEL_SECRET")
 LINE_ADMIN_USER_IDS = os.environ.get("LINE_ADMIN_USER_IDS", "").split(",")
 BASE_URL = os.environ.get("BASE_URL", "")
-SUMMARY_GROUP_ID = os.environ.get("SUMMARY_GROUP_ID", "")  # 總彙整群組 ID
+SUMMARY_GROUP_ID = os.environ.get("SUMMARY_GROUP_ID", "")
+GOOGLE_SHEET_ID = os.environ.get("GOOGLE_SHEET_ID", "")
+GOOGLE_SHEETS_CREDENTIALS = os.environ.get("GOOGLE_SHEETS_CREDENTIALS", "")
 
 line_bot_api = LineBotApi(LINE_CHANNEL_ACCESS_TOKEN)
 handler = WebhookHandler(LINE_CHANNEL_SECRET)
 
 DB_PATH = "orders.db"
+
+def get_gspread_client():
+    if not GOOGLE_SHEETS_CREDENTIALS or not GOOGLE_SHEET_ID:
+        return None
+    try:
+        creds_dict = json.loads(GOOGLE_SHEETS_CREDENTIALS)
+        scopes = ["https://www.googleapis.com/auth/spreadsheets"]
+        creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
+        return gspread.authorize(creds)
+    except Exception as e:
+        print(f"Google Sheets auth failed: {e}")
+        return None
+
+def append_to_sheet(row_data):
+    client = get_gspread_client()
+    if not client:
+        return
+    try:
+        sheet = client.open_by_key(GOOGLE_SHEET_ID).sheet1
+        sheet.append_row(row_data)
+    except Exception as e:
+        print(f"Append to sheet failed: {e}")
 
 def init_db():
     conn = sqlite3.connect(DB_PATH)
@@ -158,7 +185,7 @@ def handle_message(event):
         return
 
     if text in ["幫助", "help", "說明"]:
-        help_text = "【使用說明】\n直接輸入訂單，例如：\n12/23\n六星便當\n早上7：00\n\n大顆青江菜 1件\n\n管理員可傳「匯出全部」下載所有訂單"
+        help_text = "【使用說明】\n直接輸入訂單即可"
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=help_text))
         return
 
@@ -206,11 +233,17 @@ def handle_message(event):
     if orders:
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
+        now = datetime.now().isoformat()
         for product, quantity, unit, order_date, store_name, order_time in orders:
             c.execute("""INSERT INTO orders 
                          (group_id, user_id, user_name, product, quantity, unit, order_date, store_name, order_time, created_at) 
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                      (group_id, user_id, user_name, product, quantity, unit, order_date, store_name, order_time, datetime.now().isoformat()))
+                      (group_id, user_id, user_name, product, quantity, unit, order_date, store_name, order_time, now))
+            # 寫入 Google Sheets
+            append_to_sheet([
+                now, group_id, user_name, product, quantity, unit or "", 
+                order_date or "", store_name or "", order_time or ""
+            ])
         conn.commit()
         conn.close()
         
@@ -223,7 +256,6 @@ def handle_message(event):
         reply = "\n".join(reply_lines)
         
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
-        # 轉發到總彙整群組
         forward_to_summary(f"【新訂單】\n群組：{group_id}\n{reply}")
     else:
         return
