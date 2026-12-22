@@ -6,9 +6,9 @@ from flask import Flask, request, abort, send_file
 from linebot import LineBotApi, WebhookHandler
 from linebot.exceptions import InvalidSignatureError
 from linebot.models import (
+    JoinEvent,
     MessageEvent, TextMessage, TextSendMessage,
-    PostbackEvent, FlexSendMessage, BubbleContainer, BoxComponent,
-    TextComponent, ButtonComponent, PostbackAction, MessageAction
+    PostbackEvent
 )
 from openpyxl import Workbook
 from io import BytesIO
@@ -66,33 +66,53 @@ def extract_date(text):
             return m.group(1)
     return None
 
+
+def extract_time(text):
+    patterns = [
+        r'(早上|上午|中午|下午|晚上)?\s*(\d{1,2})[：:](\d{1,2})',
+        r'(\d{1,2})[：:](\d{1,2})',
+    ]
+    for p in patterns:
+        m = re.search(p, text)
+        if m:
+            return m.group(0).strip()
+    return None
+
+def is_time_line(line):
+    return extract_time(line) is not None
+
 def is_date_line(line):
     return extract_date(line) is not None
 
 def parse_orders(text):
     results = []
     lines = [ln.strip() for ln in text.strip().split('\n') if ln.strip()]
-    chinese_nums = {"兩": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+    chinese_nums = {"一": 1, "兩": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
     units_list = ['斤', '條', '盒', '個', '塊', '件', '片', '包', '支', '箱', '跟', '根', '兩', '袋', '把', '公斤', '板', '版', '罐', '瓶', '份', '捆', '串', '顆', '杯', '碗', '盤', '隻', '尾']
     units_pattern = '|'.join(units_list)
     
     order_date = None
     store_name = ""
+    order_time = ""
     date_line_index = -1
     
     for i, line in enumerate(lines):
         if is_date_line(line):
             order_date = extract_date(line)
             date_line_index = i
+            # 下一行可能是店家
             if i + 1 < len(lines):
                 next_line = lines[i + 1]
-                if not re.search(rf'\d+\s*({units_pattern})', next_line) and not re.search(r'[xX×]\s*\d+', next_line):
+                if not re.search(rf'\d+\s*({units_pattern})', next_line) and not re.search(r'[xX×]\s*\d+', next_line) and not is_time_line(next_line):
                     store_name = next_line
+                    # 再下一行可能是時間
+                    if i + 2 < len(lines) and is_time_line(lines[i + 2]):
+                        order_time = extract_time(lines[i + 2])
             break
     
     patterns = [
         rf'(.+?)\s*[xX×]\s*(\d+)\s*({units_pattern})?',
-        rf'(.+?)\s*(兩|二|三|四|五|六|七|八|九|十)\s*({units_pattern})?',
+        rf'(.+?)\s*(一|兩|二|三|四|五|六|七|八|九|十)\s*({units_pattern})?',
         rf'(.+?)\s*(\d+)\s*({units_pattern})',
         r'(.+?)\s+(\d+)\s*$',
     ]
@@ -102,6 +122,8 @@ def parse_orders(text):
         start_idx = date_line_index + 1
         if store_name:
             start_idx = date_line_index + 2
+        if order_time:
+            start_idx = date_line_index + 3
     
     for line in lines[start_idx:]:
         if is_date_line(line):
@@ -145,32 +167,6 @@ def get_summary_reply(group_id):
         reply += f"{p} {q}{unit_str}{date_str}{store_str}\n"
     return reply.strip()
 
-def create_order_flex():
-    return FlexSendMessage(
-        alt_text="訂單操作按鈕",
-        contents=BubbleContainer(
-            body=BoxComponent(
-                layout="vertical",
-                contents=[
-                    TextComponent(text="訂單已收到", weight="bold", size="xl"),
-                    TextComponent(text="請選擇操作", margin="md", size="sm", color="#666666"),
-                    ButtonComponent(
-                        action=PostbackAction(label="確認訂單", data="action=confirm"),
-                        style="primary",
-                        margin="lg",
-                        height="sm"
-                    ),
-                    ButtonComponent(
-                        action=PostbackAction(label="查看彙整", data="action=summary"),
-                        style="secondary",
-                        margin="md",
-                        height="sm"
-                    ),
-                    ButtonComponent(
-                        action=MessageAction(label="幫助", text="幫助"),
-                        margin="md",
-                        height="sm"
-                    )
                 ]
             )
         )
@@ -296,10 +292,7 @@ def handle_message(event):
         reply = "\n".join(reply_lines)
         
         # 同時回覆文字 + Flex 按鈕
-        line_bot_api.reply_message(
-            event.reply_token,
-            [TextSendMessage(text=reply), create_order_flex()]
-        )
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
     else:
         # 非訂單訊息不回覆（保持沉默）
         return
@@ -348,3 +341,19 @@ def export_excel(group_id):
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
+
+@handler.add(JoinEvent)
+def handle_join(event):
+    welcome_text = (
+        "大家好！我是訂單小幫手。\n\n"
+        "【使用方式】\n"
+        "• 直接輸入訂單（支援多行與中文數字）：\n"
+        "  12/22 下單\n"
+        "  萬隆\n"
+        "  白菜一件\n"
+        "  高麗菜 30斤\n"
+        "• 傳「彙整」或點按鈕查看總數\n"
+        "• 傳「幫助」看完整說明\n\n"
+        "有問題請找管理員！"
+    )
+    line_bot_api.reply_message(event.reply_token, TextSendMessage(text=welcome_text))
