@@ -5,7 +5,7 @@ from datetime import datetime
 from flask import Flask, request, abort, send_file
 from linebot import LineBotApi, WebhookHandler
 from linebot.exceptions import InvalidSignatureError
-from linebot.models import MessageEvent, TextMessage, TextSendMessage, PostbackEvent
+from linebot.models import MessageEvent, TextMessage, TextSendMessage
 from openpyxl import Workbook
 from io import BytesIO
 
@@ -15,6 +15,7 @@ LINE_CHANNEL_ACCESS_TOKEN = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN")
 LINE_CHANNEL_SECRET = os.environ.get("LINE_CHANNEL_SECRET")
 LINE_ADMIN_USER_IDS = os.environ.get("LINE_ADMIN_USER_IDS", "").split(",")
 BASE_URL = os.environ.get("BASE_URL", "")
+SUMMARY_GROUP_ID = os.environ.get("SUMMARY_GROUP_ID", "")  # 總彙整群組 ID
 
 line_bot_api = LineBotApi(LINE_CHANNEL_ACCESS_TOKEN)
 handler = WebhookHandler(LINE_CHANNEL_SECRET)
@@ -52,10 +53,7 @@ def is_admin(user_id):
     return user_id in [uid.strip() for uid in LINE_ADMIN_USER_IDS if uid.strip()]
 
 def extract_date(text):
-    patterns = [
-        r'(\d{1,2}[/.-]\d{1,2})',
-        r'(\d{4}[/.-]\d{1,2}[/.-]\d{1,2})',
-    ]
+    patterns = [r'(\d{1,2}[/.-]\d{1,2})', r'(\d{4}[/.-]\d{1,2}[/.-]\d{1,2})']
     for p in patterns:
         m = re.search(p, text)
         if m:
@@ -64,9 +62,7 @@ def extract_date(text):
 
 def extract_time(text):
     m = re.search(r'(早上|上午|中午|下午|晚上)?\s*(\d{1,2})[：:]\s*(\d{1,2})', text)
-    if m:
-        return m.group(0).strip()
-    return None
+    return m.group(0).strip() if m else None
 
 def is_date_line(line):
     return extract_date(line) is not None
@@ -90,10 +86,8 @@ def parse_orders(text):
         if is_date_line(line):
             order_date = extract_date(line)
             date_line_index = i
-            # 店家
             if i + 1 < len(lines) and not is_time_line(lines[i+1]) and not re.search(rf'\d+\s*({units_pattern})', lines[i+1]):
                 store_name = lines[i+1]
-                # 時間
                 if i + 2 < len(lines) and is_time_line(lines[i+2]):
                     order_time = extract_time(lines[i+2])
             break
@@ -106,10 +100,8 @@ def parse_orders(text):
     ]
     
     start_idx = date_line_index + 1 if date_line_index >= 0 else 0
-    if store_name:
-        start_idx += 1
-    if order_time:
-        start_idx += 1
+    if store_name: start_idx += 1
+    if order_time: start_idx += 1
     
     for line in lines[start_idx:]:
         if is_date_line(line) or is_time_line(line):
@@ -120,20 +112,24 @@ def parse_orders(text):
                 product = match.group(1).strip()
                 qty_str = match.group(2)
                 unit = match.group(3) if len(match.groups()) >= 3 and match.group(3) else ''
-                
-                if qty_str in chinese_nums:
-                    quantity = chinese_nums[qty_str]
-                else:
+                quantity = chinese_nums.get(qty_str, None)
+                if quantity is None:
                     try:
                         quantity = int(qty_str)
                     except:
                         continue
-                
                 product = re.sub(r'^[\s\-\*\#（）\(\)]+|[\s\-\*\#（）\(\)]+$', '', product)
-                if product and quantity > 0 and quantity < 10000:
+                if product and 0 < quantity < 10000:
                     results.append((product, quantity, unit, order_date, store_name, order_time))
                     break
     return results
+
+def forward_to_summary(reply_text):
+    if SUMMARY_GROUP_ID:
+        try:
+            line_bot_api.push_message(SUMMARY_GROUP_ID, TextSendMessage(text=reply_text))
+        except Exception as e:
+            print(f"Forward failed: {e}")
 
 @app.route("/callback", methods=["POST"])
 def callback():
@@ -162,7 +158,7 @@ def handle_message(event):
         return
 
     if text in ["幫助", "help", "說明"]:
-        help_text = "【使用說明】\n直接輸入訂單即可，例如：\n12/23\n六星便當\n早上7：00\n\n大顆青江菜 1件\n山東大白菜 一件"
+        help_text = "【使用說明】\n直接輸入訂單，例如：\n12/23\n六星便當\n早上7：00\n\n大顆青江菜 1件\n\n管理員可傳「匯出全部」下載所有訂單"
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=help_text))
         return
 
@@ -172,17 +168,19 @@ def handle_message(event):
         c.execute("SELECT product, unit, SUM(quantity), order_date, store_name FROM orders WHERE group_id=? AND status='open' GROUP BY product, unit, order_date, store_name", (group_id,))
         rows = c.fetchall()
         conn.close()
-        if not rows:
-            reply = "目前沒有訂單。"
-        else:
-            reply = "【目前訂單彙整】\n"
-            for p, u, q, d, s in rows:
-                reply += f"{p} {q}{u or ''}（{d or ''}）[{s or ''}]\n"
-            reply = reply.strip()
+        reply = "目前沒有訂單。" if not rows else "【目前訂單彙整】\n" + "\n".join([f"{p} {q}{u or ''}（{d or ''}）[{s or ''}]" for p,u,q,d,s in rows])
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
         return
 
-    admin_commands = ["關閉訂單", "重置訂單", "匯出"]
+    if text == "匯出全部" and is_admin(user_id):
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=f"全部訂單下載：\n{BASE_URL}/export/all"))
+        return
+
+    if text == "匯出" and is_admin(user_id):
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=f"本群組訂單：\n{BASE_URL}/export/{group_id}"))
+        return
+
+    admin_commands = ["關閉訂單", "重置訂單"]
     if text in admin_commands and not is_admin(user_id):
         return
 
@@ -204,10 +202,6 @@ def handle_message(event):
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text="已重置所有訂單。"))
         return
 
-    if text == "匯出" and is_admin(user_id):
-        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=f"請點此下載：\n{BASE_URL}/export/{group_id}"))
-        return
-
     orders = parse_orders(text)
     if orders:
         conn = sqlite3.connect(DB_PATH)
@@ -221,22 +215,38 @@ def handle_message(event):
         conn.close()
         
         reply_lines = ["已收到以下訂單："]
-        if orders[0][3]:
-            reply_lines.append(f"日期：{orders[0][3]}")
-        if orders[0][4]:
-            reply_lines.append(f"店家：{orders[0][4]}")
-        if orders[0][5]:
-            reply_lines.append(f"時間：{orders[0][5]}")
+        if orders[0][3]: reply_lines.append(f"日期：{orders[0][3]}")
+        if orders[0][4]: reply_lines.append(f"店家：{orders[0][4]}")
+        if orders[0][5]: reply_lines.append(f"時間：{orders[0][5]}")
         for product, quantity, unit, _, _, _ in orders:
             reply_lines.append(f"• {product} {quantity}{unit or ''}")
         reply = "\n".join(reply_lines)
+        
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
+        # 轉發到總彙整群組
+        forward_to_summary(f"【新訂單】\n群組：{group_id}\n{reply}")
     else:
-        return  # 非訂單不回覆
+        return
 
-@handler.add(PostbackEvent)
-def handle_postback(event):
-    pass  # 保留空 handler 避免錯誤
+@app.route("/export/all")
+def export_all():
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("SELECT group_id, user_name, product, quantity, unit, order_date, store_name, order_time, created_at FROM orders ORDER BY created_at")
+    rows = c.fetchall()
+    conn.close()
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "全部訂單"
+    ws.append(["群組ID", "姓名", "產品", "數量", "單位", "日期", "店家", "時間", "建立時間"])
+    for row in rows:
+        ws.append(row)
+
+    output = BytesIO()
+    wb.save(output)
+    output.seek(0)
+    return send_file(output, as_attachment=True, download_name="all_orders.xlsx", mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 @app.route("/export/<group_id>")
 def export_excel(group_id):
