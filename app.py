@@ -81,12 +81,14 @@ def is_admin(user_id):
     return user_id in [uid.strip() for uid in LINE_ADMIN_USER_IDS if uid.strip()]
 
 def extract_date(text):
-    patterns = [r'(\d{1,2}[/.-]\d{1,2})', r'(\d{4}[/.-]\d{1,2}[/.-]\d{1,2})']
-    for p in patterns:
-        m = re.search(p, text)
-        if m:
-            return m.group(1)
-    return None
+    patterns = [
+        rf'(.+?)\s*(\d+\.\d+)\s*({units_pattern})',
+        rf'(.+?)\s*(半件|半斤)',
+        rf'(.+?)\s*[xX×]\s*(\d+)\s*({units_pattern})?',
+        rf'(.+?)\s*(一|兩|二|三|四|五|六|七|八|九|十)\s*({units_pattern})?',
+        rf'(.+?)\s*(\d+\.?\d*)\s*({units_pattern})',
+        r'(.+?)\s+(\d+\.?\d*)\s*$',
+    ]
 
 def extract_time(text):
     m = re.search(r'(早上|上午|中午|下午|晚上)?\s*(\d{1,2})[：:]\s*(\d{1,2})', text)
