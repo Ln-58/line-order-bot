@@ -1,6 +1,3 @@
-Flask
+flask
 line-bot-sdk
-gunicorn
 openpyxl
-gspread
-google-auth

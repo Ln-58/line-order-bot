@@ -121,6 +121,37 @@ def handle_message(event):
     group_id = getattr(event.source, 'group_id', None)
     user_id = event.source.user_id
 
+
+    # 我的ID
+    if text == "我的ID":
+        gid = group_id or "（非群組）"
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=f"你的ID：{user_id}\n群組ID：{gid}"))
+        return
+
+    # 重置訂單
+    if text in ["重置訂單", "清空訂單"]:
+        if not group_id:
+            return
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute("DELETE FROM orders WHERE group_id=?", (group_id,))
+        conn.commit()
+        conn.close()
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text="已重置本群組所有訂單。"))
+        return
+
+    # 說明
+    if text in ["說明", "幫助", "help"]:
+        help_text = """【指令列表】
+關閉彙整 / 停止彙整：停止自動轉發
+開啟彙整 / 開始彙整：恢復自動轉發
+彙整：手動彙整目前訂單
+重置訂單：清空本群組訂單
+我的ID：顯示你的ID與群組ID
+匯出全部：下載所有訂單Excel（網址）"""
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=help_text))
+        return
+
     if text in ["關閉彙整", "停止彙整"]:
         set_auto_summary(False)
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text="已關閉自動彙整。之後需要時請輸入「彙整」。"))
@@ -189,6 +220,28 @@ def handle_message(event):
             line_bot_api.push_message(SUMMARY_GROUP_ID, TextSendMessage(text=f"【新訂單】\n群組：{group_id}\n{reply}"))
         except:
             pass
+
+
+@app.route("/export/all")
+def export_all():
+    import openpyxl
+    from io import BytesIO
+    from flask import send_file
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("SELECT group_id, product, quantity, unit, order_date, store_name, created_at FROM orders ORDER BY created_at")
+    rows = c.fetchall()
+    conn.close()
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "訂單"
+    ws.append(["群組ID", "產品", "數量", "單位", "日期", "店家", "建立時間"])
+    for r in rows:
+        ws.append(r)
+    output = BytesIO()
+    wb.save(output)
+    output.seek(0)
+    return send_file(output, download_name="orders.xlsx", as_attachment=True)
 
 if __name__ == "__main__":
     app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
