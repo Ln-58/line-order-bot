@@ -176,6 +176,7 @@ def parse_orders(text):
 
 
 group_timers = {}
+AUTO_SUMMARY_ENABLED = True  # 手動開關
 
 def schedule_summary(group_id):
     def send():
@@ -238,6 +239,38 @@ def handle_message(event):
     if text in ["我的ID", "我的id"]:
         group_id_msg = f"\n\n本群組 ID：\n{group_id}" if group_id else ""
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=f"你的 user_id：\n{user_id}{group_id_msg}"))
+        return
+
+    # 彙整開關
+    if text in ["關閉彙整", "停止彙整"]:
+        global AUTO_SUMMARY_ENABLED
+        AUTO_SUMMARY_ENABLED = False
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text="已關閉自動彙整。之後需要時請輸入「彙整」。"))
+        return
+    if text in ["開啟彙整", "開始彙整"]:
+        global AUTO_SUMMARY_ENABLED
+        AUTO_SUMMARY_ENABLED = True
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text="已開啟自動彙整。"))
+        return
+    if text == "彙整":
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute("SELECT product, quantity, unit FROM orders WHERE group_id=? AND status='open'", (group_id,))
+        rows = c.fetchall()
+        conn.close()
+        if not rows:
+            line_bot_api.reply_message(event.reply_token, TextSendMessage(text="目前沒有訂單。"))
+            return
+        lines_sum = ["目前訂單彙整："]
+        for p, q, u in rows:
+            lines_sum.append(f"• {p} {q}{u or ''}")
+        summary = "\n".join(lines_sum)
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=summary))
+        try:
+            if SUMMARY_GROUP_ID:
+                line_bot_api.push_message(SUMMARY_GROUP_ID, TextSendMessage(text=summary))
+        except Exception as e:
+            print("Manual summary push failed:", e)
         return
 
     if text in ["幫助", "help", "說明"]:
