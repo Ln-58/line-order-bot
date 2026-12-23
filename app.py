@@ -148,7 +148,9 @@ def parse_orders(text):
                     quantity = chinese_nums.get(qty_str, None)
                     if quantity is None:
                         try:
-                            quantity = int(qty_str)
+                            quantity = float(qty_str)
+                            if quantity == int(quantity):
+                                quantity = int(quantity)
                         except:
                             continue
                 # 如果有 * ，直接用整行原樣當產品名稱
