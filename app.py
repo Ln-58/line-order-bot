@@ -368,7 +368,8 @@ def handle_message(event):
         reply = "\n".join(reply_lines)
         
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
-        forward_to_admins(f"【新訂單】\n群組：{group_id}\n{reply}")
+        if AUTO_SUMMARY_ENABLED:
+            forward_to_admins(f"【新訂單】\n群組：{group_id}\n{reply}")
     else:
         return
 
