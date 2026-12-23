@@ -115,7 +115,7 @@ def parse_orders(text):
             order_date = extract_date(line)
             date_line_index = i
             if i + 1 < len(lines) and not is_time_line(lines[i+1]) and not re.search(rf'\d+\s*({units_pattern})', lines[i+1]):
-                store_name = lines[i+1]
+                store_name = re.sub(r'^店家[:：]\s*', '', lines[i+1]).strip()
                 if i + 2 < len(lines) and is_time_line(lines[i+2]):
                     order_time = extract_time(lines[i+2])
             break
@@ -151,13 +151,25 @@ def parse_orders(text):
                             quantity = int(qty_str)
                         except:
                             continue
-                product = re.sub(r'^[\s\-\*\#（）\(\)]+|[\s\-\*\#（）\(\)]+$', '', product)
+                # 如果有 * ，直接用整行原樣當產品名稱
+                if '*' in line or '×' in line:
+                    product = line.strip()
+                    quantity = 1
+                    unit = ""
+                else:
+                    product = re.sub(r'^[\s\-\*\#（）\(\)]+|[\s\-\*\#（）\(\)]+$', '', product)
                 # 必須有單位，或是明確的「產品 數字」格式才算訂單
-                if product and 0 < quantity < 10000 and (unit or re.search(r'\d+', line)):
+                if product and 0 < quantity < 10000 and (unit or re.search(r'\d+', line) or '*' in line):
                     # 排除太短或明顯不是產品的內容
                     if len(product) >= 2 and not re.search(r'(意思|但是|明天|優化|哈哈|好的|對啊)', product):
                         results.append((product, quantity, unit, order_date, store_name, order_time))
                         break
+        # 如果沒有匹配到任何 pattern，但有 * ，仍然保留整行
+        else:
+            if '*' in line or '×' in line:
+                product = line.strip()
+                if len(product) >= 2:
+                    results.append((product, 1, "", order_date, store_name, order_time))
     return results
 
 
@@ -313,12 +325,16 @@ def handle_message(event):
         if orders[0][4]: reply_lines.append(f"店家：{orders[0][4]}")
         if orders[0][5]: reply_lines.append(f"時間：{orders[0][5]}")
         for product, quantity, unit, _, _, _ in orders:
-            reply_lines.append(f"• {product} {quantity}{unit or ''}")
+            if unit == "半斤" and quantity == 0.5:
+                reply_lines.append(f"• {product} 半斤")
+            elif unit == "" and quantity == 1 and ("*" in product or "×" in product):
+                reply_lines.append(f"• {product}")
+            else:
+                reply_lines.append(f"• {product} {quantity}{unit or ''}")
         reply = "\n".join(reply_lines)
         
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
         forward_to_admins(f"【新訂單】\n群組：{group_id}\n{reply}")
-        schedule_summary(group_id)
     else:
         return
 
