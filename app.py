@@ -226,6 +226,7 @@ def callback():
 
 @handler.add(MessageEvent, message=TextMessage)
 def handle_message(event):
+    global AUTO_SUMMARY_ENABLED
     text = event.message.text.strip()
     user_id = event.source.user_id
     group_id = getattr(event.source, "group_id", None) or "private"
@@ -243,12 +244,10 @@ def handle_message(event):
 
     # 彙整開關
     if text in ["關閉彙整", "停止彙整"]:
-        global AUTO_SUMMARY_ENABLED
         AUTO_SUMMARY_ENABLED = False
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text="已關閉自動彙整。之後需要時請輸入「彙整」。"))
         return
     if text in ["開啟彙整", "開始彙整"]:
-        global AUTO_SUMMARY_ENABLED
         AUTO_SUMMARY_ENABLED = True
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text="已開啟自動彙整。"))
         return
