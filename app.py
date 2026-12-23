@@ -151,9 +151,12 @@ def parse_orders(text):
                         except:
                             continue
                 product = re.sub(r'^[\s\-\*\#（）\(\)]+|[\s\-\*\#（）\(\)]+$', '', product)
-                if product and 0 < quantity < 10000:
-                    results.append((product, quantity, unit, order_date, store_name, order_time))
-                    break
+                # 必須有單位，或是明確的「產品 數字」格式才算訂單
+                if product and 0 < quantity < 10000 and (unit or re.search(r'\d+', line)):
+                    # 排除太短或明顯不是產品的內容
+                    if len(product) >= 2 and not re.search(r'(意思|但是|明天|優化|哈哈|好的|對啊)', product):
+                        results.append((product, quantity, unit, order_date, store_name, order_time))
+                        break
     return results
 
 def forward_to_admins(reply_text):
@@ -241,10 +244,15 @@ def handle_message(event):
         return
 
     orders = parse_orders(text)
-    if orders:
+    # 必須同時有日期和店家才成立訂單
+    if orders and orders[0][3] and orders[0][4]:
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
         now = datetime.now().isoformat()
+        # 覆蓋同一店家同一天的舊訂單
+        if orders[0][3] and orders[0][4]:
+            c.execute("DELETE FROM orders WHERE group_id=? AND order_date=? AND store_name=? AND status='open'", 
+                      (group_id, orders[0][3], orders[0][4]))
         for product, quantity, unit, order_date, store_name, order_time in orders:
             c.execute("""INSERT INTO orders 
                          (group_id, user_id, user_name, product, quantity, unit, order_date, store_name, order_time, created_at) 
@@ -310,6 +318,19 @@ def export_excel(group_id):
     wb.save(output)
     output.seek(0)
     return send_file(output, as_attachment=True, download_name=f"orders_{group_id}.xlsx", mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.route("/remind", methods=["GET", "POST"])
+def send_reminder():
+    reminder_text = "大家晚安，提醒現在是晚上11點還沒叫貨的人，記得叫貨唷"
+    # 推送到 SUMMARY_GROUP_ID（可改成多個群組）
+    if SUMMARY_GROUP_ID:
+        try:
+            line_bot_api.push_message(SUMMARY_GROUP_ID, TextSendMessage(text=reminder_text))
+            return "Reminder sent", 200
+        except Exception as e:
+            return f"Failed: {e}", 500
+    return "No group configured", 400
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
