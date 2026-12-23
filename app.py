@@ -14,11 +14,11 @@ handler = WebhookHandler(os.environ.get('LINE_CHANNEL_SECRET'))
 
 DB_PATH = '/tmp/orders.db'
 SUMMARY_GROUP_ID = os.environ.get('SUMMARY_GROUP_ID', '')
-AUTO_SUMMARY_ENABLED = True
 
 def init_db():
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
+    c.execute('''CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)''')
     c.execute('''CREATE TABLE IF NOT EXISTS orders
                  (id INTEGER PRIMARY KEY AUTOINCREMENT,
                   group_id TEXT, user_id TEXT, user_name TEXT,
@@ -30,22 +30,31 @@ def init_db():
 
 init_db()
 
+def get_auto_summary():
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("SELECT value FROM settings WHERE key='auto_summary'")
+    row = c.fetchone()
+    conn.close()
+    return row[0] == '1' if row else True
+
+def set_auto_summary(enabled):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('auto_summary', ?)", ('1' if enabled else '0',))
+    conn.commit()
+    conn.close()
+
 def extract_date(text):
     m = re.search(r'(\d{1,2})[/.-](\d{1,2})', text)
-    if m:
-        return f"{m.group(1)}/{m.group(2)}"
-    return None
+    return f"{m.group(1)}/{m.group(2)}" if m else None
 
 def parse_orders(text):
     lines = [l.strip() for l in text.split('\n') if l.strip()]
     if not lines:
         return []
-    
     order_date = None
     store_name = None
-    results = []
-    
-    # 找日期和店家
     for i, line in enumerate(lines):
         d = extract_date(line)
         if d and not order_date:
@@ -53,13 +62,10 @@ def parse_orders(text):
             if i + 1 < len(lines):
                 store_name = lines[i + 1]
             break
-    
     if not order_date or not store_name:
         return []
-    
     units_list = ['粒','半件','半斤','斤','條','盒','個','塊','件','片','包','支','箱','跟','根','兩','袋','把','公斤','板','版']
     units_pattern = '|'.join(units_list)
-    
     patterns = [
         rf'(.+?)\s*(\d+\.\d+)\s*({units_pattern})',
         rf'(.+?)\s*(半件|半斤)',
@@ -68,13 +74,11 @@ def parse_orders(text):
         rf'(.+?)\s*(\d+\.?\d*)\s*({units_pattern})',
         r'(.+?)\s+(\d+\.?\d*)\s*$',
     ]
-    
     chinese_nums = {'一':1,'兩':2,'二':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9,'十':10}
-    
+    results = []
     for line in lines:
         if line == order_date or line == store_name:
             continue
-        # 有 * 直接保留整行
         if '*' in line or '×' in line:
             results.append((line, 1, "", order_date, store_name, None))
             continue
@@ -88,7 +92,7 @@ def parse_orders(text):
                     quantity = 0.5
                     unit = qty_str
                 else:
-                    quantity = chinese_nums.get(qty_str, None)
+                    quantity = chinese_nums.get(qty_str)
                     if quantity is None:
                         try:
                             quantity = float(qty_str)
@@ -113,17 +117,16 @@ def callback():
 
 @handler.add(MessageEvent, message=TextMessage)
 def handle_message(event):
-    global AUTO_SUMMARY_ENABLED
     text = event.message.text.strip()
     group_id = getattr(event.source, 'group_id', None)
     user_id = event.source.user_id
-    
+
     if text in ["關閉彙整", "停止彙整"]:
-        AUTO_SUMMARY_ENABLED = False
+        set_auto_summary(False)
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text="已關閉自動彙整。之後需要時請輸入「彙整」。"))
         return
     if text in ["開啟彙整", "開始彙整"]:
-        AUTO_SUMMARY_ENABLED = True
+        set_auto_summary(True)
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text="已開啟自動彙整。"))
         return
     if text == "彙整":
@@ -142,24 +145,23 @@ def handle_message(event):
             lines.append(f"• {p} {q}{u or ''}")
         summary = "\n".join(lines)
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=summary))
-        if SUMMARY_GROUP_ID and AUTO_SUMMARY_ENABLED:
+        if SUMMARY_GROUP_ID and get_auto_summary():
             try:
                 line_bot_api.push_message(SUMMARY_GROUP_ID, TextSendMessage(text=summary))
             except:
                 pass
         return
-    
+
     if not group_id:
         return
-    
+
     orders = parse_orders(text)
     if not orders:
         return
-    
+
     now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    # 覆蓋同一天同一店家
     c.execute("DELETE FROM orders WHERE group_id=? AND order_date=? AND store_name=? AND status='open'",
               (group_id, orders[0][3], orders[0][4]))
     for product, quantity, unit, order_date, store_name, order_time in orders:
@@ -169,7 +171,7 @@ def handle_message(event):
                   (group_id, user_id, product, quantity, unit, order_date, store_name, order_time, now))
     conn.commit()
     conn.close()
-    
+
     reply_lines = ["已收到以下訂單：", f"日期：{orders[0][3]}", f"店家：{orders[0][4]}"]
     for product, quantity, unit, *_ in orders:
         if unit == "半斤" and quantity == 0.5:
@@ -179,10 +181,10 @@ def handle_message(event):
         else:
             reply_lines.append(f"• {product} {quantity}{unit or ''}")
     reply = "\n".join(reply_lines)
-    
+
     line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
-    
-    if AUTO_SUMMARY_ENABLED and SUMMARY_GROUP_ID:
+
+    if get_auto_summary() and SUMMARY_GROUP_ID:
         try:
             line_bot_api.push_message(SUMMARY_GROUP_ID, TextSendMessage(text=f"【新訂單】\n群組：{group_id}\n{reply}"))
         except:
