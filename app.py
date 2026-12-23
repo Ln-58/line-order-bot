@@ -222,7 +222,8 @@ def handle_message(event):
         user_name = "未知用戶"
 
     if text in ["我的ID", "我的id"]:
-        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=f"你的 user_id：\n{user_id}"))
+        group_id_msg = f"\n\n本群組 ID：\n{group_id}" if group_id else ""
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=f"你的 user_id：\n{user_id}{group_id_msg}"))
         return
 
     if text in ["幫助", "help", "說明"]:
