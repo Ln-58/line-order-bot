@@ -1,4 +1,5 @@
 import os
+import threading
 import re
 import json
 import sqlite3
@@ -159,6 +160,32 @@ def parse_orders(text):
                         break
     return results
 
+
+group_timers = {}
+
+def schedule_summary(group_id):
+    def send():
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute("SELECT product, unit, SUM(quantity), order_date, store_name FROM orders WHERE group_id=? AND status='open' GROUP BY product, unit, order_date, store_name", (group_id,))
+        rows = c.fetchall()
+        conn.close()
+        if rows and SUMMARY_GROUP_ID:
+            reply = f"【自動彙整】群組：{group_id}\n"
+            reply += "\n".join([f"{p} {q}{u or ''}（{d or ''}）[{s or ''}]" for p,u,q,d,s in rows])
+            try:
+                line_bot_api.push_message(SUMMARY_GROUP_ID, TextSendMessage(text=reply))
+            except Exception as e:
+                print(f"Auto summary failed: {e}")
+    
+    # 取消舊的計時器
+    if group_id in group_timers:
+        group_timers[group_id].cancel()
+    # 設定 5 分鐘後執行
+    timer = threading.Timer(300, send)
+    timer.start()
+    group_timers[group_id] = timer
+
 def forward_to_admins(reply_text):
     admin_ids = [uid.strip() for uid in LINE_ADMIN_USER_IDS if uid.strip()]
     for uid in admin_ids:
@@ -243,14 +270,28 @@ def handle_message(event):
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text="已重置所有訂單。"))
         return
 
-    orders = parse_orders(text)
-    # 必須同時有日期和店家才成立訂單
+    # 處理「追加」
+    is_append = "追加" in text
+    orders = parse_orders(text.replace("追加", "").strip())
+    
+    # 必須同時有日期和店家才成立訂單（追加時可從歷史找）
+    if is_append and not (orders and orders[0][3] and orders[0][4]):
+        # 嘗試從最近訂單取得店家與日期
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute("SELECT order_date, store_name FROM orders WHERE group_id=? AND status='open' ORDER BY created_at DESC LIMIT 1", (group_id,))
+        row = c.fetchone()
+        conn.close()
+        if row and orders:
+            for i in range(len(orders)):
+                orders[i] = orders[i][:3] + (row[0], row[1], orders[i][5] if len(orders[i])>5 else "")
+    
     if orders and orders[0][3] and orders[0][4]:
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
         now = datetime.now().isoformat()
-        # 覆蓋同一店家同一天的舊訂單
-        if orders[0][3] and orders[0][4]:
+        # 非追加時才覆蓋
+        if not is_append and orders[0][3] and orders[0][4]:
             c.execute("DELETE FROM orders WHERE group_id=? AND order_date=? AND store_name=? AND status='open'", 
                       (group_id, orders[0][3], orders[0][4]))
         for product, quantity, unit, order_date, store_name, order_time in orders:
@@ -276,6 +317,7 @@ def handle_message(event):
         
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
         forward_to_admins(f"【新訂單】\n群組：{group_id}\n{reply}")
+        schedule_summary(group_id)
     else:
         return
 
