@@ -124,8 +124,8 @@ def parse_orders(text):
         rf'(.+?)\s*(半件|半斤)',
         rf'(.+?)\s*[xX×]\s*(\d+)\s*({units_pattern})?',
         rf'(.+?)\s*(一|兩|二|三|四|五|六|七|八|九|十)\s*({units_pattern})?',
-        rf'(.+?)\s*(\d+)\s*({units_pattern})',
-        r'(.+?)\s+(\d+)\s*$',
+        rf'(.+?)\s*(\d+\.?\d*)\s*({units_pattern})',
+        r'(.+?)\s+(\d+\.?\d*)\s*$',
     ]
     
     start_idx = date_line_index + 1 if date_line_index >= 0 else 0
