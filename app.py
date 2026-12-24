@@ -2,10 +2,12 @@ import os
 import re
 import sqlite3
 from datetime import datetime
-from flask import Flask, request, abort
+from flask import Flask, request, abort, send_file
 from linebot import LineBotApi, WebhookHandler
 from linebot.exceptions import InvalidSignatureError
 from linebot.models import MessageEvent, TextMessage, TextSendMessage
+from io import BytesIO
+import openpyxl
 
 app = Flask(__name__)
 
@@ -24,7 +26,7 @@ def init_db():
                   group_id TEXT, user_id TEXT, user_name TEXT,
                   product TEXT, quantity REAL, unit TEXT,
                   order_date TEXT, store_name TEXT, order_time TEXT,
-                  status TEXT DEFAULT 'open', created_at TEXT)''')
+                  status TEXT DEFAULT 'open', created_at TEXT, order_no TEXT)''')
     conn.commit()
     conn.close()
 
@@ -67,10 +69,11 @@ def parse_orders(text):
     units_list = ['粒','半件','半斤','斤','條','盒','個','塊','件','片','包','支','箱','跟','根','兩','袋','把','公斤','板','版','顆']
     units_pattern = '|'.join(units_list)
     patterns = [
+        rf'(.+?)\s*(\d+\.?\d*)\s*(兩)',
         rf'(.+?)\s*(\d+\.\d+)\s*({units_pattern})',
         rf'(.+?)\s*(半件|半斤)',
         rf'(.+?)\s*[xX×]\s*(\d+)\s*({units_pattern})?',
-        rf'(.+?)\s*(一|兩|二|三|四|五|六|七|八|九|十)\s*({units_pattern})?',
+        rf'(.+?)\s*(一|二|三|四|五|六|七|八|九|十)\s*({units_pattern})?',
         rf'(.+?)\s*(\d+\.?\d*)\s*({units_pattern})',
         r'(.+?)\s+(\d+\.?\d*)\s*$',
     ]
@@ -121,14 +124,11 @@ def handle_message(event):
     group_id = getattr(event.source, 'group_id', None)
     user_id = event.source.user_id
 
-
-    # 我的ID
     if text == "我的ID":
         gid = group_id or "（非群組）"
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=f"你的ID：{user_id}\n群組ID：{gid}"))
         return
 
-    # 重置訂單
     if text in ["重置訂單", "清空訂單"]:
         if not group_id:
             return
@@ -140,7 +140,6 @@ def handle_message(event):
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text="已重置本群組所有訂單。"))
         return
 
-    # 說明
     if text in ["說明", "幫助", "help"]:
         help_text = """【指令列表】
 關閉彙整 / 停止彙整：停止自動轉發
@@ -193,17 +192,30 @@ def handle_message(event):
     now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
+    # 同一店家同一天沿用舊號碼
+    c.execute("SELECT order_no FROM orders WHERE group_id=? AND order_date=? AND store_name=? AND status='open' LIMIT 1",
+              (group_id, orders[0][3], orders[0][4]))
+    existing = c.fetchone()
+    if existing and existing[0]:
+        order_no = existing[0]
+    else:
+        c.execute("SELECT value FROM settings WHERE key='order_seq'")
+        row = c.fetchone()
+        seq = int(row[0]) + 1 if row else 1
+        c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('order_seq', ?)", (str(seq),))
+        order_no = f"#{seq:04d}"
+
     c.execute("DELETE FROM orders WHERE group_id=? AND order_date=? AND store_name=? AND status='open'",
               (group_id, orders[0][3], orders[0][4]))
     for product, quantity, unit, order_date, store_name, order_time in orders:
         c.execute("""INSERT INTO orders 
-                     (group_id, user_id, product, quantity, unit, order_date, store_name, order_time, created_at) 
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                  (group_id, user_id, product, quantity, unit, order_date, store_name, order_time, now))
+                     (group_id, user_id, product, quantity, unit, order_date, store_name, order_time, created_at, order_no) 
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                  (group_id, user_id, product, quantity, unit, order_date, store_name, order_time, now, order_no))
     conn.commit()
     conn.close()
 
-    reply_lines = ["已收到以下訂單：", f"日期：{orders[0][3]}", f"店家：{orders[0][4]}"]
+    reply_lines = [f"已收到以下訂單 {order_no}：", f"日期：{orders[0][3]}", f"店家：{orders[0][4]}"]
     for product, quantity, unit, *_ in orders:
         if unit == "半斤" and quantity == 0.5:
             reply_lines.append(f"• {product} 半斤")
@@ -221,21 +233,17 @@ def handle_message(event):
         except:
             pass
 
-
 @app.route("/export/all")
 def export_all():
-    import openpyxl
-    from io import BytesIO
-    from flask import send_file
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    c.execute("SELECT group_id, product, quantity, unit, order_date, store_name, created_at FROM orders ORDER BY created_at")
+    c.execute("SELECT order_no, group_id, product, quantity, unit, order_date, store_name, created_at FROM orders ORDER BY created_at")
     rows = c.fetchall()
     conn.close()
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "訂單"
-    ws.append(["群組ID", "產品", "數量", "單位", "日期", "店家", "建立時間"])
+    ws.append(["訂單號碼", "群組ID", "產品", "數量", "單位", "日期", "店家", "建立時間"])
     for r in rows:
         ws.append(r)
     output = BytesIO()
