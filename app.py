@@ -36,7 +36,7 @@ def get_auto_summary():
     c.execute("SELECT value FROM settings WHERE key='auto_summary'")
     row = c.fetchone()
     conn.close()
-    return row[0] == '1' if row else True
+    return row[0] == '1' if row else False
 
 def set_auto_summary(enabled):
     conn = sqlite3.connect(DB_PATH)
@@ -64,7 +64,7 @@ def parse_orders(text):
             break
     if not order_date or not store_name:
         return []
-    units_list = ['粒','半件','半斤','斤','條','盒','個','塊','件','片','包','支','箱','跟','根','兩','袋','把','公斤','板','版']
+    units_list = ['粒','半件','半斤','斤','條','盒','個','塊','件','片','包','支','箱','跟','根','兩','袋','把','公斤','板','版','顆']
     units_pattern = '|'.join(units_list)
     patterns = [
         rf'(.+?)\s*(\d+\.\d+)\s*({units_pattern})',
