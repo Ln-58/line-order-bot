@@ -48,8 +48,8 @@ def set_auto_summary(enabled):
     conn.close()
 
 def extract_date(text):
-    m = re.search(r'(\d{1,2})[/.-](\d{1,2})', text)
-    return f"{m.group(1)}/{m.group(2)}" if m else None
+    m = re.search(r'(\d{1,2})/(\d{1,2})', text)
+    return f"{int(m.group(1))}/{int(m.group(2))}" if m else None
 
 def parse_orders(text):
     lines = [l.strip() for l in text.split('\n') if l.strip()]
@@ -57,14 +57,21 @@ def parse_orders(text):
         return []
     order_date = None
     store_name = None
+    def looks_like_product(line):
+        units_list = ['粒','半件','半斤','斤','條','盒','個','塊','件','片','包','支','箱','跟','根','兩','袋','把','公斤','板','版','顆']
+        units_pattern = '|'.join(units_list)
+        return bool(re.search(rf'\d+\.?\d*\s*({units_pattern})|半件|半斤', line))
+
     for i, line in enumerate(lines):
         d = extract_date(line)
         if d and not order_date:
             order_date = d
             if i + 1 < len(lines):
-                store_name = lines[i + 1]
+                next_line = lines[i + 1]
+                if not looks_like_product(next_line):
+                    store_name = next_line
             break
-    if not order_date or not store_name:
+    if not order_date or not store_name or looks_like_product(store_name):
         return []
     units_list = ['粒','半件','半斤','斤','條','盒','個','塊','件','片','包','支','箱','跟','根','兩','袋','把','公斤','板','版','顆']
     units_pattern = '|'.join(units_list)
@@ -129,6 +136,12 @@ def handle_message(event):
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=f"你的ID：{user_id}\n群組ID：{gid}"))
         return
 
+    if text in ["匯出全部", "匯出Excel", "匯出"]:
+        base_url = request.url_root.rstrip('/')
+        export_url = f"{base_url}/export/all"
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=f"請點擊以下網址下載所有訂單 Excel：\n{export_url}"))
+        return
+
     if text in ["重置訂單", "清空訂單"]:
         if not group_id:
             return
@@ -160,22 +173,38 @@ def handle_message(event):
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text="已開啟自動彙整。"))
         return
     if text == "彙整":
-        if not group_id:
-            return
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
-        c.execute("SELECT product, quantity, unit FROM orders WHERE group_id=? AND status='open'", (group_id,))
-        rows = c.fetchall()
+        # 如果是在指定群組輸入，就彙整所有群組的訂單
+        if SUMMARY_GROUP_ID and group_id == SUMMARY_GROUP_ID:
+            c.execute("SELECT order_no, order_date, store_name, product, quantity, unit, group_id FROM orders WHERE status='open' ORDER BY order_date, store_name, order_no")
+            rows = c.fetchall()
+            title = "【全部訂單彙整】"
+        else:
+            if not group_id:
+                conn.close()
+                return
+            c.execute("SELECT order_no, order_date, store_name, product, quantity, unit, group_id FROM orders WHERE group_id=? AND status='open' ORDER BY order_no", (group_id,))
+            rows = c.fetchall()
+            title = "目前訂單彙整："
         conn.close()
         if not rows:
             line_bot_api.reply_message(event.reply_token, TextSendMessage(text="目前沒有訂單。"))
             return
-        lines = ["目前訂單彙整："]
-        for p, q, u in rows:
-            lines.append(f"• {p} {q}{u or ''}")
+        lines = [title]
+        current_key = None
+        for order_no, order_date, store_name, product, quantity, unit, gid in rows:
+            key = (order_date, store_name, order_no)
+            if key != current_key:
+                if current_key is not None:
+                    lines.append("")
+                lines.append(f"{order_no or ''} 日期：{order_date} 店家：{store_name}")
+                current_key = key
+            lines.append(f"• {product} {quantity}{unit or ''}")
         summary = "\n".join(lines)
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=summary))
-        if SUMMARY_GROUP_ID and get_auto_summary():
+        # 如果不是在指定群組輸入，也推送到指定群組
+        if SUMMARY_GROUP_ID and group_id != SUMMARY_GROUP_ID:
             try:
                 line_bot_api.push_message(SUMMARY_GROUP_ID, TextSendMessage(text=summary))
             except:
