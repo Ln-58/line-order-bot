@@ -84,6 +84,11 @@ def parse_orders(text):
         rf'(.+?)\s*(\d+\.?\d*)\s*({units_pattern})',
         r'(.+?)\s+(\d+\.?\d*)\s*$',
     ]
+    # 先把全形括號暫時換成特殊標記，避免被截斷
+    def protect_parens(s):
+        return s.replace('（', '【').replace('）', '】')
+    def restore_parens(s):
+        return s.replace('【', '（').replace('】', '）')
     chinese_nums = {'一':1,'兩':2,'二':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9,'十':10}
     results = []
     for line in lines:
@@ -92,27 +97,22 @@ def parse_orders(text):
         if '*' in line or '×' in line:
             results.append((line, 1, "", order_date, store_name, None))
             continue
-        for p in patterns:
-            m = re.search(p, line)
-            if m:
-                product = m.group(1).strip()
-                qty_str = m.group(2)
-                unit = m.group(3) if len(m.groups()) >= 3 and m.group(3) else ''
-                if qty_str in ("半件", "半斤"):
-                    quantity = 0.5
-                    unit = qty_str
-                else:
-                    quantity = chinese_nums.get(qty_str)
-                    if quantity is None:
-                        try:
-                            quantity = float(qty_str)
-                            if quantity == int(quantity):
-                                quantity = int(quantity)
-                        except:
-                            continue
-                if product and 0 < quantity < 10000:
-                    results.append((product, quantity, unit, order_date, store_name, None))
-                    break
+        # 更穩的匹配：允許產品名稱含括號，從行尾抓數字+單位
+        m = re.search(rf'^(.+?)\s*(\d+\.?\d*)\s*({units_pattern})\s*$', line)
+        if not m:
+            m = re.search(r'^(.+?)\s*(\d+\.?\d*)\s*$', line)
+        if m:
+            product = m.group(1).strip()
+            qty_str = m.group(2)
+            unit = m.group(3) if len(m.groups()) >= 3 and m.group(3) else ''
+            try:
+                quantity = float(qty_str)
+                if quantity == int(quantity):
+                    quantity = int(quantity)
+            except:
+                continue
+            if product and 0 < quantity < 10000:
+                results.append((product, quantity, unit, order_date, store_name, None))
     return results
 
 @app.route("/callback", methods=['POST'])
