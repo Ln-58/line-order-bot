@@ -97,14 +97,17 @@ def parse_orders(text):
         if '*' in line or '×' in line:
             results.append((line, 1, "", order_date, store_name, None))
             continue
-        # 更穩的匹配：允許產品名稱含括號，從行尾抓數字+單位
-        m = re.search(rf'^(.+?)\s*(\d+\.?\d*)\s*({units_pattern})\s*$', line)
+        # 允許單位後面有括號說明
+        m = re.search(rf'^(.+?)\s*(\d+\.?\d*)\s*({units_pattern})\s*(.*)$', line)
         if not m:
-            m = re.search(r'^(.+?)\s*(\d+\.?\d*)\s*$', line)
+            m = re.search(r'^(.+?)\s*(\d+\.?\d*)\s*(.*)$', line)
         if m:
             product = m.group(1).strip()
             qty_str = m.group(2)
             unit = m.group(3) if len(m.groups()) >= 3 and m.group(3) else ''
+            note = m.group(4).strip() if len(m.groups()) >= 4 and m.group(4) else ''
+            if note:
+                product = f"{product} {note}"
             try:
                 quantity = float(qty_str)
                 if quantity == int(quantity):
