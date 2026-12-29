@@ -97,6 +97,17 @@ def parse_orders(text):
         if '*' in line or '×' in line:
             results.append((line, 1, "", order_date, store_name, None))
             continue
+        # 先處理半斤 / 半件
+        if re.search(r'半斤|半件', line):
+            m_half = re.search(r'^(.+?)\s*(半斤|半件)\s*(.*)$', line)
+            if m_half:
+                product = m_half.group(1).strip()
+                unit = m_half.group(2)
+                note = m_half.group(3).strip()
+                if note:
+                    product = f"{product} {note}"
+                results.append((product, 0.5, unit, order_date, store_name, None))
+                continue
         # 允許單位後面有括號說明
         m = re.search(rf'^(.+?)\s*(\d+\.?\d*)\s*({units_pattern})\s*(.*)$', line)
         if not m:
